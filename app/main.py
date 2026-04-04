@@ -191,10 +191,16 @@ elif command.lower().startswith("select"):
                     row.append("NULL")
                 else:
                     data = f.read(size)
-                    try:
-                        row.append(data.decode("utf-8"))
-                    except:
-                        row.append(str(int.from_bytes(data, "big")))
+
+# если это INTEGER (serial type 1–6)
+                    if t in [1, 2, 3, 4, 5, 6]:
+                        row.append(int.from_bytes(data, "big"))
+                    else:
+                        try:
+                            row.append(data.decode("utf-8"))
+                        except:
+                            values.append(data)
+                    
 
             print(" ".join(map(str, row)))
 

@@ -1,5 +1,6 @@
 import sys
 import struct
+import re
 
 PAGE_SIZE = 4096
 
@@ -88,12 +89,12 @@ def parse_cols(sql):
         cols.append(part.split()[0].strip('`"[]'))
     return cols
 
-def traverse(f, page_num, col_idx, where_value, name_idx, id_col):
+def traverse(f, page_num, col_idx, where_value, selected_indices):
     page = read_page(f, page_num)
     page_type = page[0]
     cell_count = struct.unpack(">H", page[3:5])[0]
 
-    if page_type == 13:  # leaf
+    if page_type == 13:
         for i in range(cell_count):
             ptr = struct.unpack(">H", page[8 + i*2:10 + i*2])[0]
             payload_size, n1 = parse_varint(page, ptr)
@@ -103,41 +104,46 @@ def traverse(f, page_num, col_idx, where_value, name_idx, id_col):
             row = parse_record(payload)
 
             if col_idx < len(row) and row[col_idx] == where_value:
-                # id col is NULL placeholder (serial type 0) — use rowid instead
-                id_val   = rowid if (id_col < len(row) and row[id_col] is None) else row[id_col]
-                name_val = row[name_idx] if name_idx < len(row) else ""
-                print(f"{id_val}|{name_val}")
+                out = []
+                for idx in selected_indices:
+                    if idx < 0 or idx >= len(row):
+                        out.append("")
+                    elif row[idx] is None:
+                        out.append(str(rowid))
+                    else:
+                        out.append(str(row[idx]))
+                print("|".join(out))
 
-    elif page_type == 5:  # interior
+    elif page_type == 5:
         for i in range(cell_count):
             ptr   = struct.unpack(">H", page[12 + i*2:14 + i*2])[0]
             child = struct.unpack(">I", page[ptr:ptr+4])[0]
-            traverse(f, child, col_idx, where_value, name_idx, id_col)
+            traverse(f, child, col_idx, where_value, selected_indices)
         right_most = struct.unpack(">I", page[8:12])[0]
-        traverse(f, right_most, col_idx, where_value, name_idx, id_col)
+        traverse(f, right_most, col_idx, where_value, selected_indices)
 
 def main():
     db_file = sys.argv[1]
     query   = sys.argv[2]
 
-    sel, rest           = query.split("FROM", 1)
-    select_cols         = [c.strip() for c in sel.replace("SELECT","").strip().split(",")]
-    tbl_part, where_raw = rest.split("WHERE", 1)
-    table_name          = tbl_part.strip()
-    lhs, rhs            = where_raw.strip().split("=", 1)
-    where_column        = lhs.strip()
-    where_value         = rhs.strip().strip("'")
+    parts       = re.split(r'\bFROM\b', query, flags=re.IGNORECASE, maxsplit=1)
+    sel         = re.sub(r'(?i)^select\s+', '', parts[0]).strip()
+    select_cols = [c.strip() for c in sel.split(",")]
+
+    parts2      = re.split(r'\bWHERE\b', parts[1], flags=re.IGNORECASE, maxsplit=1)
+    table_name  = parts2[0].strip()
+    lhs, rhs    = parts2[1].strip().split("=", 1)
+    where_column = lhs.strip()
+    where_value  = rhs.strip().strip("'")
 
     with open(db_file, "rb") as f:
         tables = get_schema(f)
         root, cols = tables[table_name]
 
-        # No index adjustment — rowid alias IS present in record as NULL (serial type 0)
-        col_idx  = cols.index(where_column)
-        id_col   = cols.index(select_cols[0]) if select_cols[0] in cols else 0
-        name_idx = cols.index(select_cols[1]) if len(select_cols) > 1 and select_cols[1] in cols else 1
+        col_idx          = cols.index(where_column)
+        selected_indices = [cols.index(c) if c in cols else -1 for c in select_cols]
 
-        traverse(f, root, col_idx, where_value, name_idx, id_col)
+        traverse(f, root, col_idx, where_value, selected_indices)
 
 if __name__ == "__main__":
     main()

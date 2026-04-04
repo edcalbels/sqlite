@@ -9,36 +9,78 @@ def read_page(f, page_num):
     return f.read(PAGE_SIZE)
 
 
+def parse_varint(data, offset):
+    val = 0
+    i = 0
+    while i < 9:
+        byte = data[offset + i]
+        val = (val << 7) | (byte & 0x7F)
+        if not (byte & 0x80):
+            return val, i + 1
+        i += 1
+    return val, i + 1
+
+
+def parse_record(payload):
+    offset = 0
+
+    header_size, n = parse_varint(payload, offset)
+    offset += n
+
+    types = []
+    read = n
+
+    while read < header_size:
+        t, n = parse_varint(payload, offset)
+        types.append(t)
+        offset += n
+        read += n
+
+    values = []
+    body_offset = header_size
+
+    for t in types:
+        if t == 1:  # int8
+            values.append(payload[body_offset])
+            body_offset += 1
+
+        elif t >= 13 and t % 2 == 1:  # TEXT
+            length = (t - 13) // 2
+            text = payload[body_offset:body_offset + length].decode(errors="ignore")
+            values.append(text)
+            body_offset += length
+
+        else:
+            values.append(None)
+
+    return values
+
+
 def traverse(f, page_num, where_value):
     page = read_page(f, page_num)
     page_type = page[0]
 
     cell_count = struct.unpack(">H", page[3:5])[0]
 
-    # ✅ LEAF TABLE (главное что тебе не хватало)
+    # ✅ LEAF
     if page_type == 13:
         for i in range(cell_count):
             ptr = struct.unpack(">H", page[8 + i*2:10 + i*2])[0]
 
-            # читаем payload size и rowid (упрощенно)
-            payload_size = page[ptr]
-            rowid = page[ptr + 1]
+            payload_size, n1 = parse_varint(page, ptr)
+            rowid, n2 = parse_varint(page, ptr + n1)
 
-            payload = page[ptr + 2:ptr + 2 + payload_size]
+            payload_start = ptr + n1 + n2
+            payload = page[payload_start:payload_start + payload_size]
 
-            try:
-                text = payload.decode(errors="ignore")
+            row = parse_record(payload)
 
-                if where_value in text:
-                    parts = text.split("\x00")
+            # ожидаем [id, name, eye_color]
+            if len(row) >= 3:
+                if row[2] == where_value:
+                    print(f"{row[0]}|{row[1]}")
 
-                    if len(parts) >= 2:
-                        print(f"{rowid}|{parts[1]}")
-
-            except:
-                pass
-
-    # ✅ INTERIOR TABLE
+    # ✅ INTERIOR
     elif page_type == 5:
         for i in range(cell_count):
             ptr = struct.unpack(">H", page[12 + i*2:14 + i*2])[0]
@@ -53,7 +95,6 @@ def main():
     db_file = sys.argv[1]
     query = sys.argv[2]
 
-    # VERY SIMPLE parser (под тест)
     where_value = query.split("=")[1].strip().strip("'")
 
     with open(db_file, "rb") as f:

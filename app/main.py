@@ -2,6 +2,10 @@ import sys
 import struct
 import re
 
+def get_page_size(f):
+    f.seek(16)
+    raw = struct.unpack(">H", f.read(2))[0]
+    return 65536 if raw == 1 else raw
 PAGE_SIZE = 4096
 
 def read_page(f, page_num):
@@ -66,18 +70,27 @@ def get_schema_full(f):
     objects = {}
     for i in range(cell_count):
         ptr = struct.unpack(">H", page[108 + i*2:110 + i*2])[0]
-        payload_size, n1 = parse_varint(page, ptr)
-        rowid, n2 = parse_varint(page, ptr + n1)
-        payload_start = ptr + n1 + n2
-        payload = page[payload_start:payload_start + payload_size]
-        row = parse_record(payload)
-        if len(row) >= 4:
-            obj_type = row[0]
-            obj_name = row[1]
-            rootpage = row[3]
-            sql      = row[4] if len(row) > 4 else None
-            cols = parse_cols(sql) if sql and obj_type == 'table' else []
-            objects[obj_name] = (obj_type, rootpage, cols)
+        if ptr == 0 or ptr >= PAGE_SIZE:
+            continue
+        try:
+            payload_size, n1 = parse_varint(page, ptr)
+            if ptr + n1 >= PAGE_SIZE:
+                continue
+            rowid, n2 = parse_varint(page, ptr + n1)
+            payload_start = ptr + n1 + n2
+            if payload_start >= PAGE_SIZE:
+                continue
+            payload = page[payload_start:payload_start + payload_size]
+            row = parse_record(payload)
+            if len(row) >= 4:
+                obj_type = row[0]
+                obj_name = row[1]
+                rootpage = row[3]
+                sql      = row[4] if len(row) > 4 else None
+                cols = parse_cols(sql) if sql and obj_type == 'table' else []
+                objects[obj_name] = (obj_type, rootpage, cols)
+        except Exception:
+            continue
     return objects
 
 def parse_cols(sql):
@@ -223,8 +236,12 @@ def traverse(f, page_num, col_idx, where_value, selected_indices):
         traverse(f, right_most, col_idx, where_value, selected_indices)
 
 def main():
+    global PAGE_SIZE
     db_file = sys.argv[1]
     query   = sys.argv[2]
+
+    with open(db_file, "rb") as f:
+        PAGE_SIZE = get_page_size(f)
 
     if query.strip() == ".tables":
         with open(db_file, "rb") as f:
@@ -237,7 +254,8 @@ def main():
         with open(db_file, "rb") as f:
             data = f.read(100)
             objects = get_schema_full(f)
-        page_size = struct.unpack(">H", data[16:18])[0]
+        raw = struct.unpack(">H", data[16:18])[0]
+        page_size = 65536 if raw == 1 else raw
         tables = [n for n, (t, _, _) in objects.items() if t == 'table']
         print(f"database page size: {page_size}")
         print(f"number of tables: {len(tables)}")

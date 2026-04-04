@@ -146,6 +146,13 @@ def main():
     db_file = sys.argv[1]
     query   = sys.argv[2]
 
+    # Handle .tables command
+    if query.strip() == ".tables":
+        with open(db_file, "rb") as f:
+            tables = get_schema(f)
+        print(" ".join(sorted(tables.keys())))
+        return
+
     parts       = re.split(r'\bFROM\b', query, flags=re.IGNORECASE, maxsplit=1)
     sel         = re.sub(r'(?i)^select\s+', '', parts[0]).strip()
     select_cols = [c.strip() for c in sel.split(",")]

@@ -1,5 +1,4 @@
 import sys
-import re
 
 database_file_path = sys.argv[1]
 command = sys.argv[2]
@@ -57,12 +56,10 @@ def parse_record(f, serial_types):
 
 
 def parse_create_table(sql):
-    # вытаскиваем колонки из CREATE TABLE (...)
     inside = sql[sql.find("(")+1:sql.rfind(")")]
     cols = []
     for col in inside.split(","):
-        col = col.strip().split()[0]
-        cols.append(col)
+        cols.append(col.strip().split()[0])
     return cols
 
 
@@ -161,20 +158,21 @@ elif command.lower().startswith("select"):
             print("Table not found")
             sys.exit(0)
 
-        columns = parse_create_table(create_sql)
-        col_index = columns.index(column)
-
         page_offset = (rootpage - 1) * page_size
 
         f.seek(page_offset + 3)
         num_cells = int.from_bytes(f.read(2), "big")
 
-        f.seek(page_offset + 8)
-        cell_pointers = [int.from_bytes(f.read(2), "big") for _ in range(num_cells)]
-
-        if "count(*)" in command.lower():
+        # 🔥 FIX: count(*) до index
+        if column.lower() == "count(*)":
             print(num_cells)
             sys.exit(0)
+
+        columns = parse_create_table(create_sql)
+        col_index = columns.index(column)
+
+        f.seek(page_offset + 8)
+        cell_pointers = [int.from_bytes(f.read(2), "big") for _ in range(num_cells)]
 
         for ptr in cell_pointers:
             f.seek(page_offset + ptr)

@@ -40,7 +40,7 @@ def parse_row(f, types):
     return row
 
 
-def get_tables_and_schema(f):
+def get_schema_rows(f):
     f.seek(100 + 3)
     n = int.from_bytes(f.read(2), "big")
 
@@ -67,11 +67,28 @@ def get_tables_and_schema(f):
 
 
 # ========================
+# .dbinfo
+# ========================
+if command == ".dbinfo":
+    with open(db_path, "rb") as f:
+        f.seek(16)
+        page_size = int.from_bytes(f.read(2), "big")
+        if page_size == 1:
+            page_size = 65536
+
+        f.seek(100 + 3)
+        num_tables = int.from_bytes(f.read(2), "big")
+
+        print(f"database page size: {page_size}")
+        print(f"number of tables: {num_tables}")
+
+
+# ========================
 # .tables
 # ========================
-if command == ".tables":
+elif command == ".tables":
     with open(db_path, "rb") as f:
-        rows = get_tables_and_schema(f)
+        rows = get_schema_rows(f)
         print(" ".join(r[2] for r in rows))
 
 
@@ -86,7 +103,7 @@ elif command.lower().startswith("select"):
         if page_size == 1:
             page_size = 65536
 
-        rows = get_tables_and_schema(f)
+        rows = get_schema_rows(f)
 
         cmd = command.lower()
         table = cmd.split("from")[1].split()[0]
@@ -113,8 +130,9 @@ elif command.lower().startswith("select"):
         select_part = cmd.split("from")[0].replace("select", "").strip()
         requested = [c.strip() for c in select_part.split(",")]
 
-        # COUNT(*)
         offset = (root - 1) * page_size
+
+        # COUNT(*)
         f.seek(offset + 3)
         count = int.from_bytes(f.read(2), "big")
 
@@ -123,7 +141,6 @@ elif command.lower().startswith("select"):
             exit()
 
         idxs = [cols.index(c) for c in requested]
-
         where_idx = cols.index(where_col) if where_col else None
 
         f.seek(offset + 8)

@@ -103,7 +103,9 @@ def traverse(f, page_num, col_idx, where_value, selected_indices):
             payload = page[payload_start:payload_start + payload_size]
             row = parse_record(payload)
 
-            if col_idx < len(row) and row[col_idx] == where_value:
+            match = (col_idx == -1) or (col_idx < len(row) and row[col_idx] == where_value)
+
+            if match:
                 out = []
                 for idx in selected_indices:
                     if idx < 0 or idx >= len(row):
@@ -130,17 +132,23 @@ def main():
     sel         = re.sub(r'(?i)^select\s+', '', parts[0]).strip()
     select_cols = [c.strip() for c in sel.split(",")]
 
-    parts2      = re.split(r'\bWHERE\b', parts[1], flags=re.IGNORECASE, maxsplit=1)
-    table_name  = parts2[0].strip()
-    lhs, rhs    = parts2[1].strip().split("=", 1)
-    where_column = lhs.strip()
-    where_value  = rhs.strip().strip("'")
+    rest        = parts[1].strip()
+
+    where_parts  = re.split(r'\bWHERE\b', rest, flags=re.IGNORECASE, maxsplit=1)
+    table_name   = where_parts[0].strip()
+
+    where_column = None
+    where_value  = None
+    if len(where_parts) > 1:
+        lhs, rhs     = where_parts[1].strip().split("=", 1)
+        where_column = lhs.strip()
+        where_value  = rhs.strip().strip("'")
 
     with open(db_file, "rb") as f:
         tables = get_schema(f)
         root, cols = tables[table_name]
 
-        col_idx          = cols.index(where_column)
+        col_idx          = cols.index(where_column) if where_column else -1
         selected_indices = [cols.index(c) if c in cols else -1 for c in select_cols]
 
         traverse(f, root, col_idx, where_value, selected_indices)

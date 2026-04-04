@@ -1,4 +1,4 @@
-import sys
+=import sys
 
 database_file_path = sys.argv[1]
 command = sys.argv[2]
@@ -34,6 +34,27 @@ def serial_type_size(t):
         return 8
     else:
         return 0
+
+
+# 🔹 helper: parse record values
+def parse_record(f, serial_types):
+    values = []
+    for t in serial_types:
+        size = serial_type_size(t)
+
+        if size == 0:
+            values.append(None)
+        else:
+            data = f.read(size)
+
+            if t in [1, 2, 3, 4, 5, 6]:
+                values.append(int.from_bytes(data, "big"))
+            else:
+                try:
+                    values.append(data.decode("utf-8"))
+                except:
+                    values.append(data)
+    return values
 
 
 if command == ".dbinfo":
@@ -80,17 +101,7 @@ elif command == ".tables":
             body_start = header_start + header_size - 1
             f.seek(body_start)
 
-            values = []
-            for t in serial_types:
-                size = serial_type_size(t)
-                if size == 0:
-                    values.append(None)
-                else:
-                    data = f.read(size)
-                    try:
-                        values.append(data.decode("utf-8"))
-                    except:
-                        values.append(data)
+            values = parse_record(f, serial_types)
 
             if len(values) >= 3:
                 table_names.append(values[2])
@@ -136,17 +147,7 @@ elif command.lower().startswith("select"):
             body_start = header_start + header_size - 1
             f.seek(body_start)
 
-            values = []
-            for t in serial_types:
-                size = serial_type_size(t)
-                if size == 0:
-                    values.append(None)
-                else:
-                    data = f.read(size)
-                    try:
-                        values.append(data.decode("utf-8"))
-                    except:
-                        values.append(data)
+            values = parse_record(f, serial_types)
 
             if len(values) >= 4 and values[2] == table_name:
                 rootpage = values[3]
@@ -167,7 +168,12 @@ elif command.lower().startswith("select"):
             int.from_bytes(f.read(2), "big") for _ in range(num_cells)
         ]
 
-        # 🔹 читать строки
+        # 🔹 COUNT(*)
+        if "count(*)" in command.lower():
+            print(num_cells)
+            sys.exit(0)
+
+        # 🔹 обычный SELECT *
         for ptr in cell_pointers:
             f.seek(page_offset + ptr)
 
@@ -184,23 +190,7 @@ elif command.lower().startswith("select"):
             body_start = header_start + header_size - 1
             f.seek(body_start)
 
-            row = []
-            for t in serial_types:
-                size = serial_type_size(t)
-                if size == 0:
-                    row.append("NULL")
-                else:
-                    data = f.read(size)
-
-# если это INTEGER (serial type 1–6)
-                    if t in [1, 2, 3, 4, 5, 6]:
-                        row.append(int.from_bytes(data, "big"))
-                    else:
-                        try:
-                            row.append(data.decode("utf-8"))
-                        except:
-                            values.append(data)
-                    
+            row = parse_record(f, serial_types)
 
             print(" ".join(map(str, row)))
 

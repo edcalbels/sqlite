@@ -143,6 +143,29 @@ def traverse(f, page_num, col_idx, where_value, selected_indices):
         traverse(f, right_most, col_idx, where_value, selected_indices)
 
 def main():
+
+
+
+
+
+
+
+    if query == ".dbinfo":
+        with open(db_file, "rb") as f:
+            header = f.read(100)
+
+        page_size = struct.unpack(">H", header[16:18])[0]
+
+        if page_size == 1:
+            page_size = 65536
+
+        file_size = f.seek(0, 2)
+        page_count = file_size // page_size
+
+        print(f"database page size: {page_size}")
+        print(f"number of pages: {page_count}")
+
+    return
     db_file = sys.argv[1]
     query   = sys.argv[2]
 

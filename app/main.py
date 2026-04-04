@@ -57,10 +57,7 @@ def parse_record(f, serial_types):
 
 def parse_create_table(sql):
     inside = sql[sql.find("(")+1:sql.rfind(")")]
-    cols = []
-    for col in inside.split(","):
-        cols.append(col.strip().split()[0])
-    return cols
+    return [col.strip().split()[0] for col in inside.split(",")]
 
 
 if command.lower().startswith("select"):
@@ -72,7 +69,7 @@ if command.lower().startswith("select"):
         if page_size == 1:
             page_size = 65536
 
-        # --- PARSE QUERY ---
+        # --- ПАРСИНГ ---
         lower = command.lower()
 
         select_part = lower.split("from")[0].replace("select", "").strip()
@@ -84,9 +81,11 @@ if command.lower().startswith("select"):
         where_value = None
 
         if "where" in lower:
-            where_part = lower.split("where")[1].strip()
-            where_column = where_part.split("=")[0].strip()
-            where_value = where_part.split("=")[1].strip().strip("'")
+            # ⚠️ берем оригинальную строку!
+            where_raw = command.split("WHERE")[-1] if "WHERE" in command else command.split("where")[-1]
+
+            where_column = where_raw.split("=")[0].strip()
+            where_value = where_raw.split("=")[1].strip().strip("'")
 
         # --- sqlite_schema ---
         f.seek(100 + 3)
@@ -129,11 +128,6 @@ if command.lower().startswith("select"):
         f.seek(page_offset + 3)
         num_cells = int.from_bytes(f.read(2), "big")
 
-        # count(*)
-        if "count(*)" in lower:
-            print(num_cells)
-            sys.exit(0)
-
         columns = parse_create_table(create_sql)
 
         col_indexes = [columns.index(col) for col in columns_requested]
@@ -163,7 +157,7 @@ if command.lower().startswith("select"):
 
             row = parse_record(f, serial_types)
 
-            # --- WHERE FILTER ---
+            # ✅ WHERE фильтр (с правильным регистром)
             if where_index is not None:
                 if str(row[where_index]) != where_value:
                     continue

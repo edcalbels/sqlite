@@ -60,29 +60,21 @@ def parse_record(payload):
     return values
 
 def get_schema(f):
-    """Returns (root_page, col_names) for all tables from sqlite_schema on page 1."""
     page = read_page(f, 1)
-    # Page 1: 100-byte file header, then btree header at offset 100
     cell_count = struct.unpack(">H", page[103:105])[0]
     tables = {}
     for i in range(cell_count):
         ptr = struct.unpack(">H", page[108 + i*2:110 + i*2])[0]
         payload_size, n1 = parse_varint(page, ptr)
-        rowid, n2   = parse_varint(page, ptr + n1)
+        rowid, n2 = parse_varint(page, ptr + n1)
         payload_start = ptr + n1 + n2
         payload = page[payload_start:payload_start + payload_size]
         row = parse_record(payload)
-        # row: [type, name, tbl_name, rootpage, sql]
         if len(row) >= 5 and row[0] == 'table' and row[4]:
-            tbl  = row[2]
-            root = row[3]
-            sql  = row[4]
-            cols = parse_cols(sql)
-            tables[tbl] = (root, cols)
+            tables[row[2]] = (row[3], parse_cols(row[4]))
     return tables
 
 def parse_cols(sql):
-    """Extract column names in order from CREATE TABLE sql."""
     start = sql.index('(') + 1
     end   = sql.rindex(')')
     cols  = []
@@ -93,22 +85,17 @@ def parse_cols(sql):
         upper = part.upper()
         if any(upper.startswith(k) for k in ('PRIMARY KEY', 'UNIQUE', 'CHECK', 'FOREIGN')):
             continue
-        name = part.split()[0].strip('`"[]')
-        cols.append(name)
+        cols.append(part.split()[0].strip('`"[]'))
     return cols
 
-def traverse(f, page_num, col_idx, where_value, name_idx, rowid_is_id):
+def traverse(f, page_num, col_idx, where_value, name_idx, id_col):
     page = read_page(f, page_num)
-    # Offset 0 for all pages (page 1's 100-byte header is already skipped
-    # because sqlite_schema lives on page 1 but superheroes lives on page 2+)
-    offset = 0
-    page_type = page[offset]
-    cell_count = struct.unpack(">H", page[offset+3:offset+5])[0]
+    page_type = page[0]
+    cell_count = struct.unpack(">H", page[3:5])[0]
 
     if page_type == 13:  # leaf
-        cell_ptr_array = offset + 8
         for i in range(cell_count):
-            ptr = struct.unpack(">H", page[cell_ptr_array + i*2:cell_ptr_array + i*2 + 2])[0]
+            ptr = struct.unpack(">H", page[8 + i*2:10 + i*2])[0]
             payload_size, n1 = parse_varint(page, ptr)
             rowid,        n2 = parse_varint(page, ptr + n1)
             payload_start    = ptr + n1 + n2
@@ -116,47 +103,41 @@ def traverse(f, page_num, col_idx, where_value, name_idx, rowid_is_id):
             row = parse_record(payload)
 
             if col_idx < len(row) and row[col_idx] == where_value:
-                id_val   = rowid if rowid_is_id else (row[0] if row else rowid)
+                # id col is NULL placeholder (serial type 0) — use rowid instead
+                id_val   = rowid if (id_col < len(row) and row[id_col] is None) else row[id_col]
                 name_val = row[name_idx] if name_idx < len(row) else ""
                 print(f"{id_val}|{name_val}")
 
     elif page_type == 5:  # interior
-        cell_ptr_array = offset + 12
         for i in range(cell_count):
-            ptr   = struct.unpack(">H", page[cell_ptr_array + i*2:cell_ptr_array + i*2 + 2])[0]
+            ptr   = struct.unpack(">H", page[12 + i*2:14 + i*2])[0]
             child = struct.unpack(">I", page[ptr:ptr+4])[0]
-            traverse(f, child, col_idx, where_value, name_idx, rowid_is_id)
-        right_most = struct.unpack(">I", page[offset+8:offset+12])[0]
-        traverse(f, right_most, col_idx, where_value, name_idx, rowid_is_id)
+            traverse(f, child, col_idx, where_value, name_idx, id_col)
+        right_most = struct.unpack(">I", page[8:12])[0]
+        traverse(f, right_most, col_idx, where_value, name_idx, id_col)
 
 def main():
-    db_file  = sys.argv[1]
-    query    = sys.argv[2]
+    db_file = sys.argv[1]
+    query   = sys.argv[2]
 
-    sel, rest       = query.split("FROM", 1)
-    select_cols     = [c.strip() for c in sel.replace("SELECT","").strip().split(",")]
-    tbl_part, where = rest.split("WHERE", 1)
-    table_name      = tbl_part.strip()
-    lhs, rhs        = where.strip().split("=", 1)
-    where_column    = lhs.strip()
-    where_value     = rhs.strip().strip("'")
+    sel, rest           = query.split("FROM", 1)
+    select_cols         = [c.strip() for c in sel.replace("SELECT","").strip().split(",")]
+    tbl_part, where_raw = rest.split("WHERE", 1)
+    table_name          = tbl_part.strip()
+    lhs, rhs            = where_raw.strip().split("=", 1)
+    where_column        = lhs.strip()
+    where_value         = rhs.strip().strip("'")
 
     with open(db_file, "rb") as f:
         tables = get_schema(f)
         root, cols = tables[table_name]
 
-        # Detect rowid alias: INTEGER PRIMARY KEY col is not stored in record
-        # cols[0] = 'id', record[0] = 'name', record[1] = 'eye_color', etc.
-        rowid_is_id = cols[0].lower() == 'id'
+        # No index adjustment — rowid alias IS present in record as NULL (serial type 0)
+        col_idx  = cols.index(where_column)
+        id_col   = cols.index(select_cols[0]) if select_cols[0] in cols else 0
+        name_idx = cols.index(select_cols[1]) if len(select_cols) > 1 and select_cols[1] in cols else 1
 
-        def to_rec(col_name):
-            idx = cols.index(col_name)
-            return idx - 1 if rowid_is_id else idx
-
-        col_idx  = to_rec(where_column)
-        name_idx = to_rec(select_cols[1]) if len(select_cols) > 1 else 0
-
-        traverse(f, root, col_idx, where_value, name_idx, rowid_is_id)
+        traverse(f, root, col_idx, where_value, name_idx, id_col)
 
 if __name__ == "__main__":
     main()

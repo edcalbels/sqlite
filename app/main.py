@@ -64,7 +64,7 @@ def parse_record(payload):
     return values
 
 
-def traverse(f, page_num, where_value):
+def traverse(f, page_num, where_column, where_value):
     page = read_page(f, page_num)
     page_type = page[0]
 
@@ -83,12 +83,21 @@ def traverse(f, page_num, where_value):
 
             row = parse_record(payload)
 
-            if len(row) >= 3:
+            if len(row) >= 4:
                 id_val = row[0]
                 name = row[1]
                 eye_color = row[2]
+                hair_color = row[3]
 
-                if eye_color == where_value:
+                match = False
+
+                if where_column == "eye_color":
+                    match = (eye_color == where_value)
+
+                elif where_column == "hair_color":
+                    match = (hair_color == where_value)
+
+                if match:
                     print(f"{id_val}|{name}")
 
     # INTERIOR
@@ -96,21 +105,25 @@ def traverse(f, page_num, where_value):
         for i in range(cell_count):
             ptr = struct.unpack(">H", page[12 + i*2:14 + i*2])[0]
             child = struct.unpack(">I", page[ptr:ptr+4])[0]
-            traverse(f, child, where_value)
+            traverse(f, child, where_column, where_value)
 
         right_most = struct.unpack(">I", page[8:12])[0]
-        traverse(f, right_most, where_value)
+        traverse(f, right_most, where_column, where_value)
 
 
 def main():
     db_file = sys.argv[1]
     query = sys.argv[2]
 
-    # поддержка разных WHERE (eye_color / hair_color)
-    where_value = query.split("=")[1].strip().strip("'")
+    # парсим WHERE
+    where_part = query.split("WHERE")[1].strip()
+    column, value = where_part.split("=")
+
+    where_column = column.strip()
+    where_value = value.strip().strip("'")
 
     with open(db_file, "rb") as f:
-        traverse(f, 1, where_value)
+        traverse(f, 1, where_column, where_value)
 
 
 if __name__ == "__main__":

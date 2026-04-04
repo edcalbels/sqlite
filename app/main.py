@@ -1,10 +1,10 @@
 import sys
+import re
 
 database_file_path = sys.argv[1]
 command = sys.argv[2]
 
 
-# 🔹 read varint
 def read_varint(f):
     value = 0
     for _ in range(9):
@@ -36,7 +36,6 @@ def serial_type_size(t):
         return 0
 
 
-# 🔹 helper: parse record values
 def parse_record(f, serial_types):
     values = []
     for t in serial_types:
@@ -57,11 +56,20 @@ def parse_record(f, serial_types):
     return values
 
 
+def parse_create_table(sql):
+    # вытаскиваем колонки из CREATE TABLE (...)
+    inside = sql[sql.find("(")+1:sql.rfind(")")]
+    cols = []
+    for col in inside.split(","):
+        col = col.strip().split()[0]
+        cols.append(col)
+    return cols
+
+
 if command == ".dbinfo":
     with open(database_file_path, "rb") as f:
         f.seek(16)
         page_size = int.from_bytes(f.read(2), "big")
-
         if page_size == 1:
             page_size = 65536
 
@@ -74,20 +82,16 @@ if command == ".dbinfo":
 
 elif command == ".tables":
     with open(database_file_path, "rb") as f:
-
         f.seek(100 + 3)
         num_cells = int.from_bytes(f.read(2), "big")
 
         f.seek(100 + 8)
-        cell_pointers = [
-            int.from_bytes(f.read(2), "big") for _ in range(num_cells)
-        ]
+        cell_pointers = [int.from_bytes(f.read(2), "big") for _ in range(num_cells)]
 
         table_names = []
 
         for ptr in cell_pointers:
             f.seek(ptr)
-
             read_varint(f)
             read_varint(f)
 
@@ -112,28 +116,27 @@ elif command == ".tables":
 elif command.lower().startswith("select"):
     with open(database_file_path, "rb") as f:
 
-        # 🔹 page size
         f.seek(16)
         page_size = int.from_bytes(f.read(2), "big")
         if page_size == 1:
             page_size = 65536
 
-        table_name = command.split()[-1]
+        tokens = command.split()
+        column = tokens[1]
+        table_name = tokens[-1]
 
-        # 🔹 найти rootpage
+        # sqlite_schema
         f.seek(100 + 3)
         num_cells = int.from_bytes(f.read(2), "big")
 
         f.seek(100 + 8)
-        cell_pointers = [
-            int.from_bytes(f.read(2), "big") for _ in range(num_cells)
-        ]
+        cell_pointers = [int.from_bytes(f.read(2), "big") for _ in range(num_cells)]
 
         rootpage = None
+        create_sql = None
 
         for ptr in cell_pointers:
             f.seek(ptr)
-
             read_varint(f)
             read_varint(f)
 
@@ -149,31 +152,30 @@ elif command.lower().startswith("select"):
 
             values = parse_record(f, serial_types)
 
-            if len(values) >= 4 and values[2] == table_name:
+            if len(values) >= 5 and values[2] == table_name:
                 rootpage = values[3]
+                create_sql = values[4]
                 break
 
         if rootpage is None:
             print("Table not found")
             sys.exit(0)
 
-        # 🔹 перейти на страницу таблицы
+        columns = parse_create_table(create_sql)
+        col_index = columns.index(column)
+
         page_offset = (rootpage - 1) * page_size
 
         f.seek(page_offset + 3)
         num_cells = int.from_bytes(f.read(2), "big")
 
         f.seek(page_offset + 8)
-        cell_pointers = [
-            int.from_bytes(f.read(2), "big") for _ in range(num_cells)
-        ]
+        cell_pointers = [int.from_bytes(f.read(2), "big") for _ in range(num_cells)]
 
-        # 🔹 COUNT(*)
         if "count(*)" in command.lower():
             print(num_cells)
             sys.exit(0)
 
-        # 🔹 обычный SELECT *
         for ptr in cell_pointers:
             f.seek(page_offset + ptr)
 
@@ -192,7 +194,7 @@ elif command.lower().startswith("select"):
 
             row = parse_record(f, serial_types)
 
-            print(" ".join(map(str, row)))
+            print(row[col_index])
 
 
 else:

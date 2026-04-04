@@ -93,7 +93,6 @@ def count_rows(f, page_num):
     page = read_page(f, page_num)
     page_type = page[0]
     cell_count = struct.unpack(">H", page[3:5])[0]
-
     if page_type == 13:
         return cell_count
     elif page_type == 5:
@@ -143,37 +142,23 @@ def traverse(f, page_num, col_idx, where_value, selected_indices):
         traverse(f, right_most, col_idx, where_value, selected_indices)
 
 def main():
-
-
-
-
-
-
-
-    if query == ".dbinfo":
-        with open(db_file, "rb") as f:
-            header = f.read(100)
-
-        page_size = struct.unpack(">H", header[16:18])[0]
-
-        if page_size == 1:
-            page_size = 65536
-
-        file_size = f.seek(0, 2)
-        page_count = file_size // page_size
-
-        print(f"database page size: {page_size}")
-        print(f"number of pages: {page_count}")
-
-    return
     db_file = sys.argv[1]
     query   = sys.argv[2]
 
-    # Handle .tables command
     if query.strip() == ".tables":
         with open(db_file, "rb") as f:
             tables = get_schema(f)
         print(" ".join(sorted(tables.keys())))
+        return
+
+    if query.strip() == ".dbinfo":
+        with open(db_file, "rb") as f:
+            data = f.read(100)
+        page_size = struct.unpack(">H", data[16:18])[0]
+        with open(db_file, "rb") as f:
+            tables = get_schema(f)
+        print(f"database page size: {page_size}")
+        print(f"number of tables: {len(tables)}")
         return
 
     parts       = re.split(r'\bFROM\b', query, flags=re.IGNORECASE, maxsplit=1)
@@ -195,7 +180,6 @@ def main():
         tables = get_schema(f)
         root, cols = tables[table_name]
 
-        # Handle COUNT(*)
         if len(select_cols) == 1 and re.match(r'(?i)count\(\*\)', select_cols[0]):
             print(count_rows(f, root))
             return

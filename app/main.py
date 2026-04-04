@@ -1,4 +1,4 @@
-=import sys
+import sys
 
 database_file_path = sys.argv[1]
 command = sys.argv[2]

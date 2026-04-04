@@ -44,6 +44,10 @@ def parse_record(payload):
             values.append(payload[body_offset])
             body_offset += 1
 
+        elif t == 2:  # int16
+            values.append(struct.unpack(">h", payload[body_offset:body_offset+2])[0])
+            body_offset += 2
+
         elif t >= 13 and t % 2 == 1:  # TEXT
             length = (t - 13) // 2
             text = payload[body_offset:body_offset + length].decode(errors="ignore")
@@ -62,7 +66,7 @@ def traverse(f, page_num, where_value):
 
     cell_count = struct.unpack(">H", page[3:5])[0]
 
-    # ✅ LEAF
+    # ✅ LEAF TABLE
     if page_type == 13:
         for i in range(cell_count):
             ptr = struct.unpack(">H", page[8 + i*2:10 + i*2])[0]
@@ -75,12 +79,16 @@ def traverse(f, page_num, where_value):
 
             row = parse_record(payload)
 
-            # ожидаем [id, name, eye_color]
+            # superheroes schema: id, name, eye_color
             if len(row) >= 3:
-                if row[2] == where_value:
-                    print(f"{row[0]}|{row[1]}")
+                id_val = row[0]
+                name = row[1]
+                eye_color = row[2]
 
-    # ✅ INTERIOR
+                if eye_color == where_value:
+                    print(f"{id_val}|{name}")
+
+    # ✅ INTERIOR TABLE
     elif page_type == 5:
         for i in range(cell_count):
             ptr = struct.unpack(">H", page[12 + i*2:14 + i*2])[0]
@@ -95,6 +103,7 @@ def main():
     db_file = sys.argv[1]
     query = sys.argv[2]
 
+    # VERY SIMPLE WHERE parser
     where_value = query.split("=")[1].strip().strip("'")
 
     with open(db_file, "rb") as f:

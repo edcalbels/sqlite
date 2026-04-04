@@ -1,176 +1,159 @@
 import sys
 
-database_file_path = sys.argv[1]
+db_path = sys.argv[1]
 command = sys.argv[2]
 
 
 def read_varint(f):
-    value = 0
-    for _ in range(9):
-        byte = f.read(1)[0]
-        value = (value << 7) | (byte & 0x7F)
-        if byte < 0x80:
-            return value
-    return value
+    v = 0
+    while True:
+        b = f.read(1)[0]
+        v = (v << 7) | (b & 0x7F)
+        if b < 0x80:
+            return v
 
 
-def serial_type_size(t):
-    if t >= 13 and t % 2 == 1:
+def size_of(t):
+    if t >= 13:
         return (t - 13) // 2
-    elif t >= 12 and t % 2 == 0:
-        return (t - 12) // 2
-    elif t == 1:
-        return 1
-    elif t == 2:
-        return 2
-    elif t == 3:
-        return 3
-    elif t == 4:
-        return 4
-    elif t == 5:
-        return 6
-    elif t == 6:
-        return 8
-    else:
-        return 0
+    if t == 1: return 1
+    if t == 2: return 2
+    if t == 3: return 3
+    if t == 4: return 4
+    if t == 5: return 6
+    if t == 6: return 8
+    return 0
 
 
-def parse_record(f, serial_types):
-    values = []
-    for t in serial_types:
-        size = serial_type_size(t)
-
-        if size == 0:
-            values.append(None)
+def parse_row(f, types):
+    row = []
+    for t in types:
+        s = size_of(t)
+        if s == 0:
+            row.append(None)
         else:
-            data = f.read(size)
-
-            if t in [1, 2, 3, 4, 5, 6]:
-                values.append(int.from_bytes(data, "big"))
+            data = f.read(s)
+            if t <= 6:
+                row.append(int.from_bytes(data, "big"))
             else:
-                try:
-                    values.append(data.decode("utf-8"))
-                except:
-                    values.append(data)
-    return values
+                row.append(data.decode("utf-8"))
+    return row
 
 
-def parse_create_table(sql):
-    inside = sql[sql.find("(")+1:sql.rfind(")")]
-    return [col.strip().split()[0] for col in inside.split(",")]
+def get_tables_and_schema(f):
+    f.seek(100 + 3)
+    n = int.from_bytes(f.read(2), "big")
+
+    f.seek(100 + 8)
+    ptrs = [int.from_bytes(f.read(2), "big") for _ in range(n)]
+
+    rows = []
+    for p in ptrs:
+        f.seek(p)
+        read_varint(f)
+        read_varint(f)
+
+        hsize = read_varint(f)
+        hstart = f.tell()
+
+        types = []
+        while f.tell() < hstart + hsize - 1:
+            types.append(read_varint(f))
+
+        f.seek(hstart + hsize - 1)
+        rows.append(parse_row(f, types))
+
+    return rows
 
 
-if command.lower().startswith("select"):
-    with open(database_file_path, "rb") as f:
+# ========================
+# .tables
+# ========================
+if command == ".tables":
+    with open(db_path, "rb") as f:
+        rows = get_tables_and_schema(f)
+        print(" ".join(r[2] for r in rows))
 
-        # page size
+
+# ========================
+# SELECT
+# ========================
+elif command.lower().startswith("select"):
+    with open(db_path, "rb") as f:
+
         f.seek(16)
         page_size = int.from_bytes(f.read(2), "big")
         if page_size == 1:
             page_size = 65536
 
-        lower = command.lower()
+        rows = get_tables_and_schema(f)
 
-        # --- SELECT PART ---
-        select_part = lower.split("from")[0].replace("select", "").strip()
-        columns_requested = [c.strip() for c in select_part.split(",")]
+        cmd = command.lower()
+        table = cmd.split("from")[1].split()[0]
 
-        table_name = lower.split("from")[1].split()[0]
+        where_col = None
+        where_val = None
 
-        # --- WHERE ---
-        where_column = None
-        where_value = None
+        if "where" in cmd:
+            raw = command.split("WHERE")[-1] if "WHERE" in command else command.split("where")[-1]
+            where_col = raw.split("=")[0].strip()
+            where_val = raw.split("=")[1].strip().strip("'")
 
-        if "where" in lower:
-            where_raw = command.split("WHERE")[-1] if "WHERE" in command else command.split("where")[-1]
+        root = None
+        schema_sql = None
 
-            where_column = where_raw.split("=")[0].strip()
-            where_value = where_raw.split("=")[1].strip().strip("'")
-
-        # --- sqlite_schema ---
-        f.seek(100 + 3)
-        num_cells = int.from_bytes(f.read(2), "big")
-
-        f.seek(100 + 8)
-        cell_pointers = [int.from_bytes(f.read(2), "big") for _ in range(num_cells)]
-
-        rootpage = None
-        create_sql = None
-
-        for ptr in cell_pointers:
-            f.seek(ptr)
-            read_varint(f)
-            read_varint(f)
-
-            header_size = read_varint(f)
-            header_start = f.tell()
-
-            serial_types = []
-            while f.tell() < header_start + header_size - 1:
-                serial_types.append(read_varint(f))
-
-            body_start = header_start + header_size - 1
-            f.seek(body_start)
-
-            values = parse_record(f, serial_types)
-
-            if len(values) >= 5 and values[2] == table_name:
-                rootpage = values[3]
-                create_sql = values[4]
+        for r in rows:
+            if r[2] == table:
+                root = r[3]
+                schema_sql = r[4]
                 break
 
-        if rootpage is None:
-            print("Table not found")
-            sys.exit(0)
+        cols = [c.strip().split()[0] for c in schema_sql[schema_sql.find("(")+1:schema_sql.rfind(")")].split(",")]
 
-        page_offset = (rootpage - 1) * page_size
+        select_part = cmd.split("from")[0].replace("select", "").strip()
+        requested = [c.strip() for c in select_part.split(",")]
 
-        # 🔥 COUNT(*) FIX
-        if columns_requested == ["count(*)"]:
-            f.seek(page_offset + 3)
-            num_cells = int.from_bytes(f.read(2), "big")
-            print(num_cells)
-            sys.exit(0)
+        # COUNT(*)
+        offset = (root - 1) * page_size
+        f.seek(offset + 3)
+        count = int.from_bytes(f.read(2), "big")
 
-        columns = parse_create_table(create_sql)
+        if requested == ["count(*)"]:
+            print(count)
+            exit()
 
-        col_indexes = [columns.index(col) for col in columns_requested]
+        idxs = [cols.index(c) for c in requested]
 
-        where_index = None
-        if where_column:
-            where_index = columns.index(where_column)
+        where_idx = cols.index(where_col) if where_col else None
 
-        f.seek(page_offset + 3)
-        num_cells = int.from_bytes(f.read(2), "big")
+        f.seek(offset + 8)
+        ptrs = [int.from_bytes(f.read(2), "big") for _ in range(count)]
 
-        f.seek(page_offset + 8)
-        cell_pointers = [int.from_bytes(f.read(2), "big") for _ in range(num_cells)]
-
-        for ptr in cell_pointers:
-            f.seek(page_offset + ptr)
+        for p in ptrs:
+            f.seek(offset + p)
 
             read_varint(f)
             read_varint(f)
 
-            header_size = read_varint(f)
-            header_start = f.tell()
+            hsize = read_varint(f)
+            hstart = f.tell()
 
-            serial_types = []
-            while f.tell() < header_start + header_size - 1:
-                serial_types.append(read_varint(f))
+            types = []
+            while f.tell() < hstart + hsize - 1:
+                types.append(read_varint(f))
 
-            body_start = header_start + header_size - 1
-            f.seek(body_start)
+            f.seek(hstart + hsize - 1)
+            row = parse_row(f, types)
 
-            row = parse_record(f, serial_types)
-
-            # WHERE
-            if where_index is not None:
-                if str(row[where_index]) != where_value:
+            if where_idx is not None:
+                if str(row[where_idx]) != where_val:
                     continue
 
-            selected = [str(row[i]) for i in col_indexes]
-            print("|".join(selected))
+            print("|".join(str(row[i]) for i in idxs))
 
+
+# ========================
+# fallback
+# ========================
 else:
     print(f"Invalid command: {command}")

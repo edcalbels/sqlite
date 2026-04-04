@@ -89,6 +89,24 @@ def parse_cols(sql):
         cols.append(part.split()[0].strip('`"[]'))
     return cols
 
+def count_rows(f, page_num):
+    page = read_page(f, page_num)
+    page_type = page[0]
+    cell_count = struct.unpack(">H", page[3:5])[0]
+
+    if page_type == 13:
+        return cell_count
+    elif page_type == 5:
+        total = 0
+        for i in range(cell_count):
+            ptr   = struct.unpack(">H", page[12 + i*2:14 + i*2])[0]
+            child = struct.unpack(">I", page[ptr:ptr+4])[0]
+            total += count_rows(f, child)
+        right_most = struct.unpack(">I", page[8:12])[0]
+        total += count_rows(f, right_most)
+        return total
+    return 0
+
 def traverse(f, page_num, col_idx, where_value, selected_indices):
     page = read_page(f, page_num)
     page_type = page[0]
@@ -133,9 +151,8 @@ def main():
     select_cols = [c.strip() for c in sel.split(",")]
 
     rest        = parts[1].strip()
-
-    where_parts  = re.split(r'\bWHERE\b', rest, flags=re.IGNORECASE, maxsplit=1)
-    table_name   = where_parts[0].strip()
+    where_parts = re.split(r'\bWHERE\b', rest, flags=re.IGNORECASE, maxsplit=1)
+    table_name  = where_parts[0].strip()
 
     where_column = None
     where_value  = None
@@ -147,6 +164,11 @@ def main():
     with open(db_file, "rb") as f:
         tables = get_schema(f)
         root, cols = tables[table_name]
+
+        # Handle COUNT(*)
+        if len(select_cols) == 1 and re.match(r'(?i)count\(\*\)', select_cols[0]):
+            print(count_rows(f, root))
+            return
 
         col_idx          = cols.index(where_column) if where_column else -1
         selected_indices = [cols.index(c) if c in cols else -1 for c in select_cols]

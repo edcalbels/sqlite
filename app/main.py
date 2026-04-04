@@ -61,7 +61,6 @@ def parse_record(payload):
     return values
 
 def get_schema_full(f):
-    """Returns {name: (type, rootpage, cols)} for all objects."""
     page = read_page(f, 1)
     cell_count = struct.unpack(">H", page[103:105])[0]
     objects = {}
@@ -113,7 +112,7 @@ def count_rows(f, page_num):
     return 0
 
 def index_scan(f, index_root, search_value):
-    """Scan index B-tree and return list of rowids matching search_value."""
+    """Use index B-tree to find rowids. Prunes branches using sort order."""
     rowids = []
     _index_traverse(f, index_root, search_value, rowids)
     return rowids
@@ -129,33 +128,36 @@ def _index_traverse(f, page_num, search_value, rowids):
             payload_size, n1 = parse_varint(page, ptr)
             payload = page[ptr + n1:ptr + n1 + payload_size]
             row = parse_record(payload)
-            # index record: [indexed_col_value, rowid]
-            if len(row) >= 2 and row[0] == search_value:
+            if row and row[0] == search_value:
                 rowids.append(row[1])
 
     elif page_type == 2:  # index interior
         for i in range(cell_count):
             ptr   = struct.unpack(">H", page[12 + i*2:14 + i*2])[0]
             child = struct.unpack(">I", page[ptr:ptr+4])[0]
-            # Read this cell's key to decide whether to descend
             payload_size, n1 = parse_varint(page, ptr + 4)
             payload = page[ptr + 4 + n1:ptr + 4 + n1 + payload_size]
             row = parse_record(payload)
             cell_val = row[0] if row else None
 
-            # Always descend into child — index is sorted so we visit relevant subtrees
-            # For correctness traverse all; for speed we could prune but correctness first
-            _index_traverse(f, child, search_value, rowids)
+            # Prune: only descend left of cell if search <= cell_val
+            if cell_val is None or search_value <= cell_val:
+                _index_traverse(f, child, search_value, rowids)
 
-            # If cell key matches, collect its rowid too
-            if len(row) >= 2 and cell_val == search_value:
+            # Collect this cell's rowid if it matches
+            if cell_val == search_value and len(row) >= 2:
                 rowids.append(row[1])
 
+            # Stop descending right siblings if we've passed search_value
+            if cell_val is not None and search_value < cell_val:
+                return
+
+        # Descend rightmost child only if we haven't pruned
         right_most = struct.unpack(">I", page[8:12])[0]
         _index_traverse(f, right_most, search_value, rowids)
 
 def fetch_row_by_rowid(f, table_root, target_rowid):
-    """Walk table B-tree using rowid as key to find specific row."""
+    """O(log n) rowid lookup via table B-tree."""
     page_num = table_root
     while True:
         page = read_page(f, page_num)
@@ -174,16 +176,16 @@ def fetch_row_by_rowid(f, table_root, target_rowid):
             return None, None
 
         elif page_type == 5:  # interior
-            # Binary search: find correct child
-            chosen_child = struct.unpack(">I", page[8:12])[0]  # default rightmost
+            # Find correct child using rowid keys
+            next_page = struct.unpack(">I", page[8:12])[0]  # rightmost default
             for i in range(cell_count):
                 ptr   = struct.unpack(">H", page[12 + i*2:14 + i*2])[0]
                 child = struct.unpack(">I", page[ptr:ptr+4])[0]
                 key, _ = parse_varint(page, ptr + 4)
                 if target_rowid <= key:
-                    chosen_child = child
+                    next_page = child
                     break
-            page_num = chosen_child
+            page_num = next_page
         else:
             return None, None
 
@@ -200,7 +202,6 @@ def traverse(f, page_num, col_idx, where_value, selected_indices):
             payload_start    = ptr + n1 + n2
             payload = page[payload_start:payload_start + payload_size]
             row = parse_record(payload)
-
             match = (col_idx == -1) or (col_idx < len(row) and row[col_idx] == where_value)
             if match:
                 out = []
@@ -259,8 +260,6 @@ def main():
 
     with open(db_file, "rb") as f:
         objects = get_schema_full(f)
-
-        # Get table info
         _, table_root, cols = objects[table_name]
 
         if len(select_cols) == 1 and re.match(r'(?i)count\(\*\)', select_cols[0]):
@@ -269,18 +268,15 @@ def main():
 
         selected_indices = [cols.index(c) if c in cols else -1 for c in select_cols]
 
-        # Check if an index exists for the where_column
-        index_name = None
+        # Find index for where_column
         index_root = None
         if where_column:
             for obj_name, (obj_type, rootpage, _) in objects.items():
                 if obj_type == 'index' and table_name in obj_name and where_column in obj_name:
-                    index_name = obj_name
                     index_root = rootpage
                     break
 
         if where_column and index_root:
-            # Use index scan
             rowids = index_scan(f, index_root, where_value)
             for rowid in rowids:
                 actual_rowid, row = fetch_row_by_rowid(f, table_root, rowid)

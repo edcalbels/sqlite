@@ -69,19 +69,19 @@ if command.lower().startswith("select"):
         if page_size == 1:
             page_size = 65536
 
-        # --- ПАРСИНГ ---
         lower = command.lower()
 
+        # --- SELECT PART ---
         select_part = lower.split("from")[0].replace("select", "").strip()
         columns_requested = [c.strip() for c in select_part.split(",")]
 
         table_name = lower.split("from")[1].split()[0]
 
+        # --- WHERE ---
         where_column = None
         where_value = None
 
         if "where" in lower:
-            # ⚠️ берем оригинальную строку!
             where_raw = command.split("WHERE")[-1] if "WHERE" in command else command.split("where")[-1]
 
             where_column = where_raw.split("=")[0].strip()
@@ -125,8 +125,12 @@ if command.lower().startswith("select"):
 
         page_offset = (rootpage - 1) * page_size
 
-        f.seek(page_offset + 3)
-        num_cells = int.from_bytes(f.read(2), "big")
+        # 🔥 COUNT(*) FIX
+        if columns_requested == ["count(*)"]:
+            f.seek(page_offset + 3)
+            num_cells = int.from_bytes(f.read(2), "big")
+            print(num_cells)
+            sys.exit(0)
 
         columns = parse_create_table(create_sql)
 
@@ -135,6 +139,9 @@ if command.lower().startswith("select"):
         where_index = None
         if where_column:
             where_index = columns.index(where_column)
+
+        f.seek(page_offset + 3)
+        num_cells = int.from_bytes(f.read(2), "big")
 
         f.seek(page_offset + 8)
         cell_pointers = [int.from_bytes(f.read(2), "big") for _ in range(num_cells)]
@@ -157,7 +164,7 @@ if command.lower().startswith("select"):
 
             row = parse_record(f, serial_types)
 
-            # ✅ WHERE фильтр (с правильным регистром)
+            # WHERE
             if where_index is not None:
                 if str(row[where_index]) != where_value:
                     continue

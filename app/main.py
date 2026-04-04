@@ -119,8 +119,11 @@ elif command.lower().startswith("select"):
             page_size = 65536
 
         tokens = command.split()
-        column = tokens[1]
         table_name = tokens[-1]
+
+        # 🔹 получаем список колонок
+        raw_cols = command.lower().split("from")[0].replace("select", "").strip()
+        columns_requested = [c.strip() for c in raw_cols.split(",")]
 
         # sqlite_schema
         f.seek(100 + 3)
@@ -163,13 +166,15 @@ elif command.lower().startswith("select"):
         f.seek(page_offset + 3)
         num_cells = int.from_bytes(f.read(2), "big")
 
-        # 🔥 FIX: count(*) до index
-        if column.lower() == "count(*)":
+        # count(*)
+        if "count(*)" in command.lower():
             print(num_cells)
             sys.exit(0)
 
         columns = parse_create_table(create_sql)
-        col_index = columns.index(column)
+
+        # 🔹 индексы нужных колонок
+        col_indexes = [columns.index(col) for col in columns_requested]
 
         f.seek(page_offset + 8)
         cell_pointers = [int.from_bytes(f.read(2), "big") for _ in range(num_cells)]
@@ -192,7 +197,8 @@ elif command.lower().startswith("select"):
 
             row = parse_record(f, serial_types)
 
-            print(row[col_index])
+            selected = [str(row[i]) for i in col_indexes]
+            print("|".join(selected))
 
 
 else:

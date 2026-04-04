@@ -1,176 +1,101 @@
 import sys
+import struct
 
-db_path = sys.argv[1]
-command = sys.argv[2]
-
-
-def read_varint(f):
-    v = 0
-    while True:
-        b = f.read(1)[0]
-        v = (v << 7) | (b & 0x7F)
-        if b < 0x80:
-            return v
+PAGE_SIZE = 4096
 
 
-def size_of(t):
-    if t >= 13:
-        return (t - 13) // 2
-    if t == 1: return 1
-    if t == 2: return 2
-    if t == 3: return 3
-    if t == 4: return 4
-    if t == 5: return 6
-    if t == 6: return 8
-    return 0
+def read_varint(data, offset):
+    value = 0
+    for i in range(9):
+        byte = data[offset + i]
+        value = (value << 7) | (byte & 0x7F)
+        if not (byte & 0x80):
+            return value, i + 1
+    return value, 9
 
 
-def parse_row(f, types):
-    row = []
+def get_page(f, page_num):
+    f.seek((page_num - 1) * PAGE_SIZE)
+    return f.read(PAGE_SIZE)
+
+
+def parse_record(data, offset):
+    header_size, n1 = read_varint(data, offset)
+    idx = offset + n1
+
+    types = []
+    read_bytes = n1
+    while read_bytes < header_size:
+        t, n = read_varint(data, idx)
+        types.append(t)
+        idx += n
+        read_bytes += n
+
+    values = []
+    ptr = offset + header_size
+
     for t in types:
-        s = size_of(t)
-        if s == 0:
-            row.append(None)
+        if t == 1:
+            values.append(data[ptr])
+            ptr += 1
+        elif t == 13:  # text
+            size = (t - 13) // 2
+            values.append(data[ptr:ptr+size].decode())
+            ptr += size
+        elif t >= 13 and t % 2 == 1:
+            size = (t - 13) // 2
+            values.append(data[ptr:ptr+size].decode())
+            ptr += size
         else:
-            data = f.read(s)
-            if t <= 6:
-                row.append(int.from_bytes(data, "big"))
-            else:
-                row.append(data.decode("utf-8"))
-    return row
+            values.append(None)
+
+    return values
 
 
-def get_schema_rows(f):
-    f.seek(100 + 3)
-    n = int.from_bytes(f.read(2), "big")
+def traverse(f, page_num):
+    page = get_page(f, page_num)
+    page_type = page[0]
 
-    f.seek(100 + 8)
-    ptrs = [int.from_bytes(f.read(2), "big") for _ in range(n)]
+    cell_count = struct.unpack(">H", page[3:5])[0]
 
-    rows = []
-    for p in ptrs:
-        f.seek(p)
-        read_varint(f)
-        read_varint(f)
+    if page_type == 13:  # leaf
+        for i in range(cell_count):
+            ptr = struct.unpack(">H", page[8 + i*2:10 + i*2])[0]
 
-        hsize = read_varint(f)
-        hstart = f.tell()
+            payload_size, n1 = read_varint(page, ptr)
+            rowid, n2 = read_varint(page, ptr + n1)
 
-        types = []
-        while f.tell() < hstart + hsize - 1:
-            types.append(read_varint(f))
+            record_offset = ptr + n1 + n2
+            record = parse_record(page, record_offset)
 
-        f.seek(hstart + hsize - 1)
-        rows.append(parse_row(f, types))
+            # assuming columns: id, name, ..., eye_color
+            try:
+                id_ = record[0]
+                name = record[1]
+                eye_color = record[3]
 
-    return rows
+                if eye_color == "Pink Eyes":
+                    print(f"{id_}|{name}")
+            except:
+                pass
 
+    elif page_type == 5:  # interior
+        for i in range(cell_count):
+            ptr = struct.unpack(">H", page[12 + i*2:14 + i*2])[0]
+            child_page = struct.unpack(">I", page[ptr:ptr+4])[0]
+            traverse(f, child_page)
 
-# ========================
-# .dbinfo
-# ========================
-if command == ".dbinfo":
-    with open(db_path, "rb") as f:
-        f.seek(16)
-        page_size = int.from_bytes(f.read(2), "big")
-        if page_size == 1:
-            page_size = 65536
-
-        f.seek(100 + 3)
-        num_tables = int.from_bytes(f.read(2), "big")
-
-        print(f"database page size: {page_size}")
-        print(f"number of tables: {num_tables}")
+        right_most = struct.unpack(">I", page[8:12])[0]
+        traverse(f, right_most)
 
 
-# ========================
-# .tables
-# ========================
-elif command == ".tables":
-    with open(db_path, "rb") as f:
-        rows = get_schema_rows(f)
-        print(" ".join(r[2] for r in rows))
+def main():
+    db_file = sys.argv[1]
+
+    with open(db_file, "rb") as f:
+        # root page is usually 1
+        traverse(f, 1)
 
 
-# ========================
-# SELECT
-# ========================
-elif command.lower().startswith("select"):
-    with open(db_path, "rb") as f:
-
-        f.seek(16)
-        page_size = int.from_bytes(f.read(2), "big")
-        if page_size == 1:
-            page_size = 65536
-
-        rows = get_schema_rows(f)
-
-        cmd = command.lower()
-        table = cmd.split("from")[1].split()[0]
-
-        where_col = None
-        where_val = None
-
-        if "where" in cmd:
-            raw = command.split("WHERE")[-1] if "WHERE" in command else command.split("where")[-1]
-            where_col = raw.split("=")[0].strip()
-            where_val = raw.split("=")[1].strip().strip("'")
-
-        root = None
-        schema_sql = None
-
-        for r in rows:
-            if r[2] == table:
-                root = r[3]
-                schema_sql = r[4]
-                break
-
-        cols = [c.strip().split()[0] for c in schema_sql[schema_sql.find("(")+1:schema_sql.rfind(")")].split(",")]
-
-        select_part = cmd.split("from")[0].replace("select", "").strip()
-        requested = [c.strip() for c in select_part.split(",")]
-
-        offset = (root - 1) * page_size
-
-        # COUNT(*)
-        f.seek(offset + 3)
-        count = int.from_bytes(f.read(2), "big")
-
-        if requested == ["count(*)"]:
-            print(count)
-            exit()
-
-        idxs = [cols.index(c) for c in requested]
-        where_idx = cols.index(where_col) if where_col else None
-
-        f.seek(offset + 8)
-        ptrs = [int.from_bytes(f.read(2), "big") for _ in range(count)]
-
-        for p in ptrs:
-            f.seek(offset + p)
-
-            read_varint(f)
-            read_varint(f)
-
-            hsize = read_varint(f)
-            hstart = f.tell()
-
-            types = []
-            while f.tell() < hstart + hsize - 1:
-                types.append(read_varint(f))
-
-            f.seek(hstart + hsize - 1)
-            row = parse_row(f, types)
-
-            if where_idx is not None:
-                if str(row[where_idx]) != where_val:
-                    continue
-
-            print("|".join(str(row[i]) for i in idxs))
-
-
-# ========================
-# fallback
-# ========================
-else:
-    print(f"Invalid command: {command}")
+if __name__ == "__main__":
+    main()

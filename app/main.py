@@ -11,46 +11,50 @@ def read_page(f, page_num):
 
 def parse_varint(data, offset):
     val = 0
-    i = 0
-    while i < 9:
+    for i in range(9):
         byte = data[offset + i]
         val = (val << 7) | (byte & 0x7F)
-        if not (byte & 0x80):
+        if byte < 128:
             return val, i + 1
-        i += 1
-    return val, i + 1
+    return val, 9
 
 
 def parse_record(payload):
-    offset = 0
+    header_size, n = parse_varint(payload, 0)
+    offset = n
 
-    header_size, n = parse_varint(payload, offset)
-    offset += n
-
-    types = []
+    serial_types = []
     read = n
 
     while read < header_size:
         t, n = parse_varint(payload, offset)
-        types.append(t)
+        serial_types.append(t)
         offset += n
         read += n
 
     values = []
     body_offset = header_size
 
-    for t in types:
-        if t == 1:  # int8
+    for t in serial_types:
+        if t == 1:
             values.append(payload[body_offset])
             body_offset += 1
 
-        elif t == 2:  # int16
+        elif t == 2:
             values.append(struct.unpack(">h", payload[body_offset:body_offset+2])[0])
             body_offset += 2
 
-        elif t >= 13 and t % 2 == 1:  # TEXT
+        elif t == 3:
+            values.append(int.from_bytes(payload[body_offset:body_offset+3], "big"))
+            body_offset += 3
+
+        elif t == 4:
+            values.append(struct.unpack(">i", payload[body_offset:body_offset+4])[0])
+            body_offset += 4
+
+        elif t >= 13 and t % 2 == 1:
             length = (t - 13) // 2
-            text = payload[body_offset:body_offset + length].decode(errors="ignore")
+            text = payload[body_offset:body_offset+length].decode("utf-8", errors="ignore")
             values.append(text)
             body_offset += length
 
@@ -66,7 +70,7 @@ def traverse(f, page_num, where_value):
 
     cell_count = struct.unpack(">H", page[3:5])[0]
 
-    # ✅ LEAF TABLE
+    # LEAF
     if page_type == 13:
         for i in range(cell_count):
             ptr = struct.unpack(">H", page[8 + i*2:10 + i*2])[0]
@@ -79,7 +83,6 @@ def traverse(f, page_num, where_value):
 
             row = parse_record(payload)
 
-            # superheroes schema: id, name, eye_color
             if len(row) >= 3:
                 id_val = row[0]
                 name = row[1]
@@ -88,7 +91,7 @@ def traverse(f, page_num, where_value):
                 if eye_color == where_value:
                     print(f"{id_val}|{name}")
 
-    # ✅ INTERIOR TABLE
+    # INTERIOR
     elif page_type == 5:
         for i in range(cell_count):
             ptr = struct.unpack(">H", page[12 + i*2:14 + i*2])[0]
@@ -103,7 +106,7 @@ def main():
     db_file = sys.argv[1]
     query = sys.argv[2]
 
-    # VERY SIMPLE WHERE parser
+    # поддержка разных WHERE (eye_color / hair_color)
     where_value = query.split("=")[1].strip().strip("'")
 
     with open(db_file, "rb") as f:

@@ -4,10 +4,10 @@ database_file_path = sys.argv[1]
 command = sys.argv[2]
 
 
-# 🔹 read varint (очень важно)
+# 🔹 read varint
 def read_varint(f):
     value = 0
-    for i in range(9):
+    for _ in range(9):
         byte = f.read(1)[0]
         value = (value << 7) | (byte & 0x7F)
         if byte < 0x80:
@@ -36,49 +36,54 @@ def serial_type_size(t):
         return 0
 
 
-if command == ".tables":
+if command == ".dbinfo":
+    with open(database_file_path, "rb") as f:
+        # page size
+        f.seek(16)
+        page_size = int.from_bytes(f.read(2), "big")
+
+        if page_size == 1:
+            page_size = 65536
+
+        # number of tables
+        f.seek(100 + 3)
+        num_tables = int.from_bytes(f.read(2), "big")
+
+        print(f"database page size: {page_size}")
+        print(f"number of tables: {num_tables}")
+
+elif command == ".tables":
     with open(database_file_path, "rb") as f:
 
-        # 🔹 number of cells
+        # number of cells
         f.seek(100 + 3)
         num_cells = int.from_bytes(f.read(2), "big")
 
-        # 🔹 cell pointer array
+        # cell pointer array
         f.seek(100 + 8)
-        cell_pointers = []
-
-        for _ in range(num_cells):
-            offset = int.from_bytes(f.read(2), "big")
-            cell_pointers.append(offset)
+        cell_pointers = [
+            int.from_bytes(f.read(2), "big") for _ in range(num_cells)
+        ]
 
         table_names = []
 
         for ptr in cell_pointers:
             f.seek(ptr)
 
-            # 🔹 payload size
-            read_varint(f)
+            read_varint(f)  # payload size
+            read_varint(f)  # rowid
 
-            # 🔹 rowid (ignore)
-            read_varint(f)
-
-            # 🔹 record header
             header_size = read_varint(f)
-
             header_start = f.tell()
 
             serial_types = []
-
-            # читаем serial types
             while f.tell() < header_start + header_size - 1:
                 serial_types.append(read_varint(f))
 
-            # 🔹 record body
             body_start = header_start + header_size - 1
             f.seek(body_start)
 
             values = []
-
             for t in serial_types:
                 size = serial_type_size(t)
 
@@ -91,7 +96,6 @@ if command == ".tables":
                     except:
                         values.append(data)
 
-            # 🔹 tbl_name = 3-я колонка
             if len(values) >= 3:
                 table_names.append(values[2])
 

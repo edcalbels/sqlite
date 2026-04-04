@@ -36,7 +36,10 @@ def parse_record(payload):
     body_offset = header_size
 
     for t in serial_types:
-        if t == 1:
+        if t == 0:
+            values.append(None)
+
+        elif t == 1:
             values.append(payload[body_offset])
             body_offset += 1
 
@@ -70,7 +73,7 @@ def traverse(f, page_num, where_column, where_value):
 
     cell_count = struct.unpack(">H", page[3:5])[0]
 
-    # LEAF
+    # LEAF TABLE
     if page_type == 13:
         for i in range(cell_count):
             ptr = struct.unpack(">H", page[8 + i*2:10 + i*2])[0]
@@ -83,11 +86,11 @@ def traverse(f, page_num, where_column, where_value):
 
             row = parse_record(payload)
 
-            if len(row) >= 4:
-                id_val = row[0]
-                name = row[1]
-                eye_color = row[2]
-                hair_color = row[3]
+            if len(row) >= 2:
+                id_val = row[0] if len(row) > 0 else None
+                name = row[1] if len(row) > 1 else None
+                eye_color = row[2] if len(row) > 2 else None
+                hair_color = row[3] if len(row) > 3 else None
 
                 match = False
 
@@ -97,10 +100,10 @@ def traverse(f, page_num, where_column, where_value):
                 elif where_column == "hair_color":
                     match = (hair_color == where_value)
 
-                if match:
+                if match and id_val is not None and name is not None:
                     print(f"{id_val}|{name}")
 
-    # INTERIOR
+    # INTERIOR TABLE
     elif page_type == 5:
         for i in range(cell_count):
             ptr = struct.unpack(">H", page[12 + i*2:14 + i*2])[0]
